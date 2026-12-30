@@ -49,7 +49,7 @@ const MUTATION_CHANNELS = new Set([
   'customers:save', 'loyalty:adjust', 'suppliers:save', 'orders:create', 'orders:update',
   'orders:updateStatus', 'purchases:create', 'stocktakes:create', 'stocktakes:updateItem',
   'stocktakes:addNewItem', 'stocktakes:submitForReview', 'stocktakes:approve',
-  'expenses:create', 'expenses:delete', 'documents:save', 'import:bulk',
+  'expenses:create', 'expenses:delete', 'documents:save', 'import:bulk', 'audit:append',
 ]);
 
 class MagazynServerEngine {
@@ -585,6 +585,10 @@ class MagazynServerEngine {
       case 'audit:list':
         result = payload.role === 'admin' ? db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').all() : [];
         break;
+      case 'audit:append':
+        this.storeDb.logAudit(actor, payload.action || 'hq.action', payload.entity_type || 'system', payload.entity_id || '', { ...(payload.details || {}), pcName });
+        result = { ok: true };
+        break;
       case 'backups:list': {
         const b = this.storeDb.listBackups();
         result = [...b.permanent, ...b.rolling].map(x => ({ ...x, isAuto: x.tier === 'rolling' }));
@@ -617,20 +621,28 @@ class MagazynServerEngine {
   getAdminOverview() {
     const db = this.storeDb.db;
     const today = new Date().toISOString().slice(0, 10);
-    const products = db.prepare('SELECT id, sku, name, category, stock_qty, sale_price, cost_price, unit, status FROM products ORDER BY name ASC').all();
-    const orders = db.prepare(`
+    const products = db.prepare('SELECT id, sku, barcode, name, category, stock_qty, min_stock, sale_price, cost_price, unit, status, image_data, updated_at FROM products ORDER BY name ASC').all();
+    const rawOrders = db.prepare(`
       SELECT o.*, COALESCE(c.name, NULLIF(o.customer_name_override, '')) as customer_name, u.name as user_name
       FROM orders o
       LEFT JOIN customers c ON c.id = o.customer_id
       LEFT JOIN users u ON u.id = o.user_id
-      ORDER BY o.id DESC LIMIT 50
+      ORDER BY o.id DESC LIMIT 300
     `).all();
-    const settingsRows = db.prepare("SELECT key, value FROM settings WHERE key IN ('warehouses_json', 'warehouse_stock_json', 'currency')").all();
+    const itemStmt = db.prepare('SELECT * FROM order_items WHERE order_id = ?');
+    const orders = rawOrders.map(o => ({ ...o, items: itemStmt.all(o.id) }));
+    const users = db.prepare('SELECT id, name, role, avatar_color, is_active FROM users WHERE is_active = 1 ORDER BY id ASC').all();
+    const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 120').all();
+    const settingsRows = db.prepare("SELECT key, value FROM settings WHERE key IN ('warehouses_json', 'warehouse_stock_json', 'store_price_overrides_json', 'stock_movements_json', 'currency')").all();
     const sMap = Object.fromEntries(settingsRows.map(r => [r.key, r.value]));
     let warehouses = [{ id: 'main', name: 'Основний склад' }, { id: 'shop', name: 'Магазин' }];
     try { const w = JSON.parse(sMap.warehouses_json || '[]'); if (w.length) warehouses = w; } catch {}
     let whStock = {};
     try { whStock = JSON.parse(sMap.warehouse_stock_json || '{}'); } catch {}
+    let storePriceOverrides = {};
+    try { storePriceOverrides = JSON.parse(sMap.store_price_overrides_json || '{}'); } catch {}
+    let stockMovements = [];
+    try { stockMovements = JSON.parse(sMap.stock_movements_json || '[]'); } catch {}
 
     const todayOrders = orders.filter(o => (o.created_at || '').startsWith(today) && o.status !== 'cancelled');
     const byPoint = {};
@@ -649,7 +661,11 @@ class MagazynServerEngine {
       integrity: this.storeDb.integrity,
       warehouses,
       warehouseStock: whStock,
+      storePriceOverrides,
+      stockMovements,
       products,
+      users,
+      auditLogs,
       liveOrders: orders,
       todayStats: {
         ordersCount: todayOrders.length,
@@ -773,6 +789,25 @@ class MagazynServerEngine {
         if (url.pathname === '/api/admin/overview' && req.method === 'GET') {
           if (req.headers['x-user-role'] !== 'admin') return sendJson(403, { ok: false, error: 'admin_only' });
           return sendJson(200, this.getAdminOverview());
+        }
+
+        if (url.pathname === '/api/admin/kick-client' && req.method === 'POST') {
+          if (req.headers['x-user-role'] !== 'admin') return sendJson(403, { ok: false, error: 'admin_only' });
+          const body = JSON.parse((await this.readBody(req)).toString('utf8') || '{}');
+          const targetId = String(body.clientId || '');
+          const actor = body.adminUser || { name: 'Адміністратор', role: 'admin' };
+          const ws = this.sockets.get(targetId);
+          if (ws) {
+            try { ws.send(JSON.stringify({ type: 'kicked', by: actor.name })); } catch {}
+            try { ws.close(4002, 'Kicked by Admin'); } catch {}
+            this.sockets.delete(targetId);
+          }
+          const rec = this.clients.get(targetId);
+          this.markClientOffline(targetId);
+          this.storeDb.logAudit(actor, 'session.kick', 'client', targetId, { pcName: rec?.pcName || targetId, userName: rec?.userName || '' });
+          this.broadcast({ type: 'clients_updated', clients: this.listClients() });
+          this.onStateChange();
+          return sendJson(200, { ok: true, clientId: targetId });
         }
 
         sendJson(404, { ok: false, error: 'not_found' });
