@@ -39,6 +39,7 @@ interface ClientRecord {
 interface ServerState {
   running: boolean;
   port: number;
+  portError?: { code: string; port: number; message: string } | null;
   pairCode: string;
   addresses: Array<{ name: string; address: string; isVpn: boolean }>;
   primaryIp: string;
@@ -253,6 +254,27 @@ export default function App() {
       </header>
 
       <main className="flex-1 overflow-y-auto p-5 space-y-4">
+        {state.portError && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+            <div>
+              <div className="font-bold">{state.portError.code}: {state.portError.message}</div>
+              <div className="text-[11px] text-amber-700 mt-0.5">
+                {lang === 'en' ? 'Click below to switch port and restart immediately without crashing.' : 'Натисніть кнопку нижче, щоб миттєво перемкнутися на вільний порт без перезапуску.'}
+              </div>
+            </div>
+            <button
+              onClick={async () => {
+                const nextPort = Number(state.port || 4850) + 1;
+                setPortDraft(nextPort);
+                if (window.serverAPI) setState(await window.serverAPI.updateConfig({ port: nextPort }));
+                notify(`Порт змінено на ${nextPort}`);
+              }}
+              className="h-8 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0"
+            >
+              {lang === 'en' ? `Switch to port ${state.port + 1}` : `Перемкнути на порт ${state.port + 1}`}
+            </button>
+          </div>
+        )}
         {/* Top Connection Card */}
         <div className="bg-white rounded-xl border border-[#E5E7EB] p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="p-3.5 rounded-xl bg-[#F9FAFB] border border-[#E5E7EB] space-y-1.5">

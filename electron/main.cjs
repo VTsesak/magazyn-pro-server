@@ -7,7 +7,10 @@ const { ensureDir } = require('./db.cjs');
 
 app.setName('MagazynProServer');
 const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.quit();
+if (!gotLock) {
+  app.quit();
+  process.exit(0);
+}
 
 let mainWindow = null;
 let tray = null;
@@ -114,7 +117,11 @@ function createTray() {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) { mainWindow.show(); mainWindow.focus(); }
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
 });
 
 app.whenReady().then(async () => {

@@ -1,6 +1,6 @@
 {
   "name": "magazyn-pro-server",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Сервер Магазин Pro — легкий фоновий сервер спільної мережі та захисту даних для екосистеми Магазин Pro",
   "main": "electron/main.cjs",
   "author": "Магазин Pro",

@@ -64,6 +64,7 @@ class MagazynServerEngine {
     this.clients = new Map(); // clientId -> client record
     this.config = this.loadConfig(opts);
     this.rollingTimer = null;
+    this.portError = null;
     this.onStateChange = opts.onStateChange || (() => {});
   }
 
@@ -781,6 +782,7 @@ class MagazynServerEngine {
     });
 
     this.wss = new WebSocketServer({ server: this.httpServer });
+    this.wss.on('error', () => {});
     this.wss.on('connection', (ws, req) => {
       const url = new URL(req.url, 'http://localhost');
       const code = url.searchParams.get('code') || '';
@@ -815,9 +817,33 @@ class MagazynServerEngine {
       });
     });
 
-    await new Promise((resolve, reject) => {
-      this.httpServer.once('error', reject);
-      this.httpServer.listen(this.config.port, '0.0.0.0', resolve);
+    this.portError = null;
+    await new Promise((resolve) => {
+      const onErr = (err) => {
+        if (err && err.code === 'EADDRINUSE') {
+          this.portError = {
+            code: 'EADDRINUSE',
+            port: this.config.port,
+            message: `Порт ${this.config.port} уже зайнятий іншою програмою. Оберіть інший порт (напр. ${this.config.port + 1}).`,
+          };
+        } else {
+          this.portError = {
+            code: err?.code || 'ERR_LISTEN',
+            port: this.config.port,
+            message: err?.message || 'Не вдалося запустити сервер',
+          };
+        }
+        resolve();
+      };
+      this.httpServer.once('error', onErr);
+      this.httpServer.listen(this.config.port, '0.0.0.0', () => {
+        this.httpServer.removeListener('error', onErr);
+        this.httpServer.on('error', (err) => {
+          this.portError = { code: err?.code || 'ERR', port: this.config.port, message: err?.message || '' };
+          this.onStateChange();
+        });
+        resolve();
+      });
     });
     return this.getDashboardState();
   }
@@ -828,6 +854,7 @@ class MagazynServerEngine {
     return {
       running: Boolean(this.httpServer?.listening),
       port: this.config.port,
+      portError: this.portError,
       pairCode: this.config.pairCode,
       addresses: addrs,
       primaryIp: addrs[0]?.address || '127.0.0.1',
@@ -837,7 +864,7 @@ class MagazynServerEngine {
       clients: this.listClients(),
       backups,
       events: this.storeDb ? this.storeDb.readRecentEvents(100) : [],
-      version: '1.0.0',
+      version: '1.0.1',
     };
   }
 
